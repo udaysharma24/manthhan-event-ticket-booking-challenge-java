@@ -70,7 +70,7 @@ def post_to_kvdb(bucket_name: str, write_key: str, github_user: str, passed_scor
         "passed_score": passed_score,
         "timestamp": datetime.now(UTC).isoformat(),
     }
-    key = f"{github_user}-java"
+    key = f"{github_user}"
     url = f"https://kvdb.io/{bucket_name}/{key}?key={write_key}"
 
     try:
