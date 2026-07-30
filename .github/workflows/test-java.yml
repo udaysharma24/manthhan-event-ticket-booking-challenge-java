@@ -1,0 +1,86 @@
+name: Run Java Tests and Calculate Scores
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      pr_user:
+        description: "GitHub ID of PR creator"
+        required: false
+        type: string
+  push:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "gradle"
+
+      - name: Run tests
+        id: gradle
+        continue-on-error: true
+        run: ./gradlew test
+
+      - name: Set up Python for scoring script
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Calculate and post scores to kvdb
+        env:
+          BUCKET_NAME: ${{ secrets.BUCKET_NAME }}
+          WRITE_KEY: ${{ secrets.WRITE_KEY }}
+          GITHUB_USER: ${{ github.event.inputs.pr_user || github.event.pull_request.user.login || github.actor }}
+          TEST_SCORES: ${{ vars.TEST_SCORES_JAVA }}
+          SUREFIRE_REPORTS_DIR: build/test-results/test
+        run: |
+          pip install --quiet requests
+          python .github/scripts/calculate_scores_java.py
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: java-test-results
+          path: build/test-results/test/
+          retention-days: 30
+
+      - name: Display test summary
+        if: always()
+        run: |
+          echo "## Java Test Results Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          if [ -d build/test-results/test ]; then
+            TOTAL=$(grep -oh 'tests="[0-9]*"' build/test-results/test/TEST-*.xml | grep -oE '[0-9]+' | awk '{s+=$1} END {print s}')
+            FAILURES=$(grep -oh 'failures="[0-9]*"' build/test-results/test/TEST-*.xml | grep -oE '[0-9]+' | awk '{s+=$1} END {print s}')
+            ERRORS=$(grep -oh 'errors="[0-9]*"' build/test-results/test/TEST-*.xml | grep -oE '[0-9]+' | awk '{s+=$1} END {print s}')
+            FAILED=$((FAILURES + ERRORS))
+            PASSED=$((TOTAL - FAILED))
+
+            echo "- **Total Tests:** $TOTAL" >> $GITHUB_STEP_SUMMARY
+            echo "- **Passed:** ✅ $PASSED" >> $GITHUB_STEP_SUMMARY
+            echo "- **Failed:** ❌ $FAILED" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "⚠️ Test results not found" >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Fail job if tests failed
+        if: steps.gradle.outcome == 'failure'
+        run: |
+          echo "Tests failed. Failing the job."
+          exit 1
